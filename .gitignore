@@ -3,3 +3,4 @@ dist/
 dist-book/
 npm-debug.log*
 *.tsbuildinfo
+*.docx
