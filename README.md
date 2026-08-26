@@ -41,6 +41,7 @@ RK4 at Ts = 0.1 s — the same scheme the thesis used (DYSYS routine, p. 49).
 | `src/+test/run5.m` | Thesis Test 5: 30% line-voltage step drop at 77.5% load (auxiliary motors slow, controls compensate). |
 | `src/+test/run6.m` | Thesis Test 6: grid frequency drop 60 → 56 Hz at 77.5% load (governor droop, air-limited output; uses the documented `kjtre` units correction, see `docs/model.md`). |
 | `src/+test/run7.m` | Thesis Test 7: loss of one of two FD/ID fan pairs at 100% load (air-limited output, no run-back). |
+| `linearization.run_eigenanalysis` | Linearizes the closed-loop plant at 100 / 77.5 / 50% load and analyses its 47 eigenvalues (stability, modal participation, stiffness). |
 | `src/run_ui.m` | **Interactive dashboard** (`PlantApp`): clickable plant schematic with per-component live charts, scenario selection (Tests 1–7 / steady hold), play/pause/reset, speed control, and a run-time selector (350/700/1400/2800 s — extend a finished run in place). |
 
 Tests 2–7 (and the dashboard's non-Test-1 scenarios) need the trimmed
@@ -74,6 +75,11 @@ enthalpies, and auxiliary machine speeds.
   except the coordinated-mode variants).
 - `src/tools/trim_operating_points.m` — generates the trimmed 77.5% and 50%
   operating points (`ic775.mat`, `ic50.mat`).
+- `src/+linearization/` — Jacobian linearization and eigenvalue analysis of
+  the closed-loop plant (`Linearizer`, `OperatingPoints`, `ModalAnalysis`,
+  `run_eigenanalysis`, `elimination_test`, `plot_spectrum`); the method is
+  ported from the Ray (1976) HTGR replication. See
+  `src/+linearization/README.md`.
 - `src/PlantApp.m`, `src/run_ui.m` — the interactive dashboard.
 - `deprecated/` — archived pre-OOP implementation and its documentation and
   tools. Not needed to run anything above; see `deprecated/README.md`.

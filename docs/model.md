@@ -30,10 +30,11 @@ below).
 
 Plus the `src/+test` package — `test.run1` … `test.run7`, one function per
 thesis test, each returning the simulation results — the dashboard
-(`src/PlantApp.m`, launcher `src/run_ui.m`) and
+(`src/PlantApp.m`, launcher `src/run_ui.m`),
 `src/tools/trim_operating_points.m` (generates the trimmed 77.5% and 50%
 operating points `+model/ic775.mat` / `+model/ic50.mat` needed by
-Tests 2–7).
+Tests 2–7) and the `src/+linearization` package (Jacobian linearization
+and eigenvalue analysis; section below).
 
 ## State vector
 
@@ -164,6 +165,10 @@ Tests 2–7 need the trimmed operating points — run
 `+model/ic775.mat` / `+model/ic50.mat` are missing. Custom load ramps:
 `model.LoadProfile.ramp(ldc0, ldc1, tStart, rate)` (`ldc` = 5 × load
 fraction; thesis rate 15%/min = 0.0125 V/s is the default).
+
+For the frequency-domain view of the same model — Jacobian linearization,
+eigenvalues, modal participation — use `linearization.run_eigenanalysis`
+(section "Linearization and eigenvalue analysis" below).
 
 ## Interactive dashboard (`PlantApp`)
 
@@ -413,6 +418,124 @@ The correction is applied in the generated `Parameters.m`
 (`kjtre = 625000/32.174`); the *other* rotor inertias (`kjfpe`, `kjrp`,
 `kjcp`, `kjfd`, `kjid`) are kept as listed — Test 5 validates their values
 directly through the pump/fan slow-down time constants.
+
+## Linearization and eigenvalue analysis (`src/+linearization`)
+
+A separate package linearizes the closed-loop plant at an operating point
+and analyses its 47 eigenvalues. The method is ported from the Ray (1976)
+HTGR replication (`../ray_github`: `model.Plant.linearize`/`jacobianX` and
+`test.test_eigenvalues`), in the same four steps:
+
+1. write the model as an explicit `xdot = f(x,u)` with a named input
+   vector — here `u = [ldc; nelec; velec]`, the three exogenous signals
+   `LoadProfile` and `GridProfile` drive;
+2. polish the operating point into a true equilibrium (damped Newton on
+   the finite-difference Jacobian);
+3. build `A, B, C, D` by central differences, step
+   `max(1e-6·|x_i|, 1e-8)`;
+4. `eig(A)` → stability verdict, modal participation, stiffness.
+
+```matlab
+addpath src
+R = linearization.run_eigenanalysis();        % 100 / 77.5 / 50% load
+T = linearization.elimination_test(100, 2);   % what drives mode #2?
+```
+
+Figures and `linear_models.mat` land in `out/linearization/`. The 77.5%
+and 50% levels need the trimmed operating points. Package contents and the
+full write-up: [`src/+linearization/README.md`](../src/+linearization/README.md).
+
+### Three things this model needs that Ray's did not
+
+**It is closed loop.** Ray's 40 states are all process, so his `eig(A)` is
+the bare plant and his headline result is a plant bifurcation. Our 47 are
+23 process + 24 analog-controller states, so every verdict below is a
+verdict about plant *and* boiler-following controller together.
+
+**Hard limiters everywhere.** `XDUCER`/`LIMCHK`/`CHECK` make `f` only
+piecewise smooth, with two consequences:
+
+- A state on its own bound with a derivative pushing outward is not a
+  dynamic degree of freedom — `Simulator` writes it back every step
+  (see "Conventions and design decisions"). `Linearizer.railedStates`
+  finds these and drops them from the analysed subsystem, the same device
+  Ray's thesis App. H used to attribute a mode to a state.
+- The **air/fuel cross-limit** (`c2ar = max(cbmd, cwfl)`,
+  `c2fl = min(cbmd, cwar)` in `ControlSystem`) is *active at every steady
+  state*: boiler-master, fuel and air demand coincide there by
+  construction. The operating point therefore sits exactly on a switching
+  surface and the combustion loop has two local linearizations.
+  `jacobianX(x, u, branch)` takes `'central'`, `'forward'` or
+  `'backward'`, and `run_eigenanalysis` reports all three. This is a
+  property of the operating point, not a numerical defect — `forward` and
+  `backward` genuinely give 3 and 4 right-half-plane eigenvalues against
+  `central`'s 2. Only the swing pair is branch-independent (identical to
+  five digits in all three).
+
+**One structurally frozen state.** `c2gr`, the gas-recirculation
+integrator, only acts while the burner tilt is outside its ±5° deadband,
+so its derivative row is *identically zero* at every steady state. It
+produces an exact zero eigenvalue, uncontrollable from `u` — the
+eigen-analytic form of the path-dependence reported under "Known
+quantitative offsets", and this model's counterpart of Ray's
+uncontrollable `PGV1`.
+
+### Results
+
+```
+load[%]  ldc[V]    slowest Re      swing Re  swing Im   max|lam| stiffness    RK4 |R|  #RHP
+    100  5.0000  +1.88497e-03  +1.88497e-03   10.2340      10.23      5429   0.993225     2
+   77.5  3.8750  +2.02781e-03  +2.02781e-03   10.5588      10.56      5207   0.991879     2
+     50  2.5000  -1.41543e-03  +2.04997e-03   10.8211      10.82      7645   0.990634     2
+```
+
+**The swing pair is weakly unstable, and RK4 hides it.** The swing
+equation carries no damping term by construction (thesis pp. 152–153), so
+the pair's real part comes entirely from the governor loop it is closed
+through — and that real part is slightly *positive*, ≈ +2·10⁻³ 1/s
+(doubling time ≈ 6 min), at all three load levels. Its frequency,
+10.2–10.8 rad/s ≈ 1.63–1.72 Hz, is the one implied by the `kjtre`
+correction above.
+
+It never shows up in a simulation because the classic RK4 amplification
+factor at `Ts = 0.1 s` is `|R(Ts·λ)| ≈ 0.991–0.993` per step: the
+integrator damps the mode about five times faster than the model grows it.
+`ModalAnalysis.rk4Amplification` computes this, and it is the quantitative
+form of the note in the `kjtre` section that the slow swing-envelope
+growth "disappears" once the inertia is corrected — the integrator is
+doing that, not the plant.
+
+**The steam chest is the destabilizing path.** `elimination_test(100, 2)`
+freezes candidate states one at a time:
+
+| frozen state | participation | nearest Re | mode survives | mode stabilized |
+|---|---|---|---|---|
+| `ntr` | 0.4998 | −0.41091 | no | — |
+| `delta` | 0.49977 | −0.037533 | no | — |
+| `rsco` | 2.17·10⁻⁴ | −3.1388·10⁻⁴ | yes | **yes** |
+| `cacvd` | 1.85·10⁻⁴ | +3.5412·10⁻⁷ | yes | no |
+
+The mode *lives* in `ntr`/`delta` — freezing either destroys it — but
+freezing `rsco`, the steam-chest density, leaves it in place and moves it
+into the left half plane, and freezing `cacvd`, the governor-valve demand
+lag, puts it exactly on the axis. The loop is therefore
+speed → governor valve → chest filling lag → HP torque, whose phase lag
+at ≈10 rad/s reads as negative damping. Nothing on the boiler side
+participates. The result replicates unchanged at 50% load.
+
+**Stiffness ≈ 5000–7600 : 1**, comparable to Ray's ≈3000–4000 : 1 and for
+the same structural reason: hours-long enthalpy and level modes against a
+shaft that answers in tenths of a second. Of the 47 modes, 44 sit in the
+left half plane at every load; the slow end is deaerator density,
+economizer enthalpy and the feedwater/deaerator level integrators, with
+time constants of 100–700 s.
+
+### Caveat
+
+Unlike Ray's replication, there is nothing to check these numbers
+against: Usoro's thesis publishes no eigenvalue tables. The verdicts are
+for the model as coded, including the calibrated fan ΔP coefficients and
+the `kjtre` correction documented above.
 
 ## Validation
 
